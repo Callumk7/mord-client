@@ -282,6 +282,69 @@ export const addGoldToWarbandMutation = mutationOptions({
 	}) => addGoldToWarbandFn({ data }),
 });
 
+// Ad hoc experience adjustment (for manual edits outside of matches)
+export const adjustWarbandExperienceFn = createServerFn({ method: "POST" })
+	.inputValidator(
+		z.object({
+			warbandId: z.number(),
+			experienceDelta: z.number(),
+			description: z.string().optional(),
+		}),
+	)
+	.handler(async ({ data }) => {
+		const { warbandId, experienceDelta, description } = data;
+
+		// Get current warband state
+		const [currentWarband] = await db
+			.select()
+			.from(warbands)
+			.where(eq(warbands.id, warbandId));
+
+		if (!currentWarband) {
+			throw new Error("Warband not found");
+		}
+
+		const newExperience = Math.max(0, currentWarband.experience + experienceDelta);
+
+		// Update warband experience
+		const [updatedWarband] = await db
+			.update(warbands)
+			.set({
+				experience: newExperience,
+				updatedAt: new Date(),
+			})
+			.where(eq(warbands.id, warbandId))
+			.returning();
+
+		// Count active warriors for rating calculation
+		const warriorCountResult = await db
+			.select({ count: count() })
+			.from(warriors)
+			.where(
+				and(eq(warriors.warbandId, warbandId), eq(warriors.isAlive, true)),
+			);
+
+		const warriorCount = Number(warriorCountResult[0]?.count || 0);
+		const newRating = calculateRating(warriorCount, updatedWarband.experience);
+
+		// Update rating
+		const [finalWarband] = await db
+			.update(warbands)
+			.set({ rating: newRating })
+			.where(eq(warbands.id, warbandId))
+			.returning();
+
+		return finalWarband;
+	});
+
+export const adjustWarbandExperienceMutation = mutationOptions({
+	mutationFn: (data: {
+		warbandId: number;
+		experienceDelta: number;
+		description?: string;
+	}) => adjustWarbandExperienceFn({ data }),
+});
+
 // Get Warriors for Warband
 async function getWarriorsByWarband(warbandId: number) {
 	const result = await db
